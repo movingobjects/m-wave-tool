@@ -1,10 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './index.css'
 
 // Animation constants
 const SECTIONS_PER_WAVELENGTH = 4
 const SPEED_SCALE_FACTOR = 100
-const SAMPLES_PER_WAVELENGTH = 400
 const FPS_NORMALIZATION = 60 // Normalize to 60fps for consistent speed
 
 interface WaveProps {
@@ -16,49 +15,16 @@ interface WaveProps {
   thickness: number
 }
 
-interface SectionBoundaries {
-  section1End: number
-  section2End: number
-  section3End: number
-  section4End: number
-  totalArcLength: number
-  verticalLength: number
-  arcLength: number
-}
-
-/**
- * Normalizes parameter t to position within one wavelength (0 to wavelength)
- * Handles negative values correctly using modulo arithmetic
- */
-const normalizeParameter = (parameterT: number, wavelength: number): number => {
-  return ((parameterT % wavelength) + wavelength) % wavelength
-}
-
-/**
- * Calculates section boundaries based on arc lengths for constant speed movement
- */
-const calculateSectionBoundaries = (wavelength: number, amplitude: number): SectionBoundaries => {
-  const radius = wavelength / SECTIONS_PER_WAVELENGTH
-  const verticalLength = 2 * amplitude
-  const arcLength = Math.PI * radius
-  const totalArcLength = 2 * verticalLength + 2 * arcLength
-
-  return {
-    section1End: verticalLength,
-    section2End: verticalLength + arcLength,
-    section3End: 2 * verticalLength + arcLength,
-    section4End: totalArcLength,
-    totalArcLength,
-    verticalLength,
-    arcLength,
-  }
-}
 
 const Wave = ({ amplitude, wavelength, speed, cycles, isDarkMode, thickness }: WaveProps) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const svgRef = useRef<SVGSVGElement>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
   const normalizedPhaseRef = useRef(0) // Phase as a fraction of wavelength (wavelength-independent)
   const animationFrameRef = useRef<number>()
   const lastTimeRef = useRef<number>(0) // Track last frame timestamp for delta time calculation
+
+  const [pathData, setPathData] = useState('')
+  const [viewBox, setViewBox] = useState('0 0 1000 500')
 
   // Store wave parameters in refs so animation loop can access current values without restarting
   const paramsRef = useRef({ amplitude, wavelength, speed, cycles, isDarkMode, thickness })
@@ -68,156 +34,191 @@ const Wave = ({ amplitude, wavelength, speed, cycles, isDarkMode, thickness }: W
     paramsRef.current = { amplitude, wavelength, speed, cycles, isDarkMode, thickness }
   }, [amplitude, wavelength, speed, cycles, isDarkMode, thickness])
 
-  // Handle canvas resizing independently
+  // Handle SVG sizing independently
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
+    const container = containerRef.current
+    if (!container) return
 
-    const resizeCanvas = () => {
-      canvas.width = canvas.offsetWidth
-      canvas.height = canvas.offsetHeight
+    const updateViewBox = () => {
+      const width = container.offsetWidth
+      const height = container.offsetHeight
+      setViewBox(`0 0 ${width} ${height}`)
     }
 
-    resizeCanvas()
-    window.addEventListener('resize', resizeCanvas)
+    updateViewBox()
+    window.addEventListener('resize', updateViewBox)
 
     return () => {
-      window.removeEventListener('resize', resizeCanvas)
+      window.removeEventListener('resize', updateViewBox)
     }
   }, [])
 
   // Main animation effect
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
+    const container = containerRef.current
+    if (!container) return
 
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
+    const svgWidth = container.offsetWidth
+    const svgHeight = container.offsetHeight
 
     /**
-     * Calculates the X position for a given parameter t
-     * Parametric function where both X and Y are functions of parameter t
+     * Generates SVG path data for one complete wavelength cycle
+     * Returns an object with the path data and the wavelength width
      */
-    const getWaveX = (parameterT: number) => {
+    const generateWavelengthPath = (startX: number, centerY: number, includeMove = true) => {
       const { wavelength, amplitude, thickness } = paramsRef.current
       const radius = wavelength / SECTIONS_PER_WAVELENGTH
       const effectiveAmplitude = amplitude - thickness / 2
       const waveAmplitude = (effectiveAmplitude - 2 * radius) / 2
 
-      const normalizedT = normalizeParameter(parameterT, wavelength)
-      const sections = calculateSectionBoundaries(wavelength, waveAmplitude)
+      let x = startX
+      const y = centerY
 
-      // Map parameter t to actual arc length position
-      const arcPosition = (normalizedT / wavelength) * sections.totalArcLength
+      // Start at the center
+      const pathParts: string[] = []
+      if (includeMove) {
+        pathParts.push(`M ${x},${y}`)
+      }
 
-      if (arcPosition < sections.section1End) {
-        // Section 1: Vertical rise - X stays at 0
-        return 0
-      } else if (arcPosition < sections.section2End) {
-        // Section 2: Top circular arc - X goes from 0 to 2*radius
-        const sectionProgress = (arcPosition - sections.section1End) / sections.arcLength
-        const angle = Math.PI * (1 - sectionProgress)
-        return radius + radius * Math.cos(angle)
-      } else if (arcPosition < sections.section3End) {
-        // Section 3: Vertical fall - X stays at 2*radius
-        return 2 * radius
-      } else {
-        // Section 4: Bottom circular arc - X goes from 2*radius to 4*radius (wavelength)
-        const sectionProgress = (arcPosition - sections.section3End) / sections.arcLength
-        const angle = Math.PI * (1 - sectionProgress)
-        return 3 * radius + radius * Math.cos(angle)
+      // Section 1: Vertical line down to bottom
+      pathParts.push(`L ${x},${y + waveAmplitude}`)
+
+      // Section 2: Bottom arc (curves from left to right, bulging downward)
+      // Arc command: A rx ry x-axis-rotation large-arc-flag sweep-flag x y
+      pathParts.push(`A ${radius},${radius} 0 0,0 ${x + 2 * radius},${y + waveAmplitude}`)
+
+      // Section 3: Vertical line from bottom to top
+      x += 2 * radius
+      pathParts.push(`L ${x},${y - waveAmplitude}`)
+
+      // Section 4: Top arc (curves from left to right, bulging upward)
+      pathParts.push(`A ${radius},${radius} 0 0,1 ${x + 2 * radius},${y - waveAmplitude}`)
+
+      // Section 5: Vertical line from top back to center
+      x += 2 * radius
+      pathParts.push(`L ${x},${y}`)
+
+      return {
+        path: pathParts.join(' '),
+        width: wavelength
       }
     }
 
     /**
-     * Calculates the Y position for a given parameter t
-     * Parametric function where both X and Y are functions of parameter t
+     * Generates SVG path data for a partial wavelength cycle
+     * fraction should be between 0 and 1
      */
-    const getWaveY = (parameterT: number) => {
+    const generatePartialWavelengthPath = (startX: number, centerY: number, fraction: number, includeMove = true) => {
       const { wavelength, amplitude, thickness } = paramsRef.current
-      const canvasCenterY = canvas.height / 2
       const radius = wavelength / SECTIONS_PER_WAVELENGTH
       const effectiveAmplitude = amplitude - thickness / 2
       const waveAmplitude = (effectiveAmplitude - 2 * radius) / 2
 
-      const normalizedT = normalizeParameter(parameterT, wavelength)
-      const sections = calculateSectionBoundaries(wavelength, waveAmplitude)
+      let x = startX
+      const y = centerY
 
-      // Map parameter t to actual arc length position
-      const arcPosition = (normalizedT / wavelength) * sections.totalArcLength
-
-      if (arcPosition < sections.section1End) {
-        // Section 1: Vertical rise - Y goes from bottom to top
-        const sectionProgress = arcPosition / sections.verticalLength
-        return canvasCenterY + waveAmplitude - (2 * waveAmplitude * sectionProgress)
-      } else if (arcPosition < sections.section2End) {
-        // Section 2: Top circular arc - bulges upward
-        const sectionProgress = (arcPosition - sections.section1End) / sections.arcLength
-        const angle = Math.PI * sectionProgress
-        return canvasCenterY - waveAmplitude - radius * Math.sin(angle)
-      } else if (arcPosition < sections.section3End) {
-        // Section 3: Vertical fall - Y goes from top to bottom
-        const sectionProgress = (arcPosition - sections.section2End) / sections.verticalLength
-        return canvasCenterY - waveAmplitude + (2 * waveAmplitude * sectionProgress)
-      } else {
-        // Section 4: Bottom circular arc - bulges downward
-        const sectionProgress = (arcPosition - sections.section3End) / sections.arcLength
-        const angle = Math.PI * sectionProgress
-        return canvasCenterY + waveAmplitude + radius * Math.sin(angle)
+      const pathParts: string[] = []
+      if (includeMove) {
+        pathParts.push(`M ${x},${y}`)
       }
+
+      // Each section represents 1/5 of a complete wavelength
+      const sectionFraction = 0.2
+      let remainingFraction = fraction
+
+      // Section 1: Vertical line down to bottom
+      if (remainingFraction > 0) {
+        const sectionProgress = Math.min(remainingFraction / sectionFraction, 1)
+        const targetY = y + waveAmplitude * sectionProgress
+        pathParts.push(`L ${x},${targetY}`)
+        remainingFraction -= sectionFraction
+      }
+
+      // Section 2: Bottom arc
+      if (remainingFraction > 0) {
+        const sectionProgress = Math.min(remainingFraction / sectionFraction, 1)
+        const arcAngle = 180 * sectionProgress
+        const arcRadians = (arcAngle * Math.PI) / 180
+        const targetX = x + radius * (1 - Math.cos(arcRadians))
+        const targetY = y + waveAmplitude + radius * Math.sin(arcRadians)
+        const largeArcFlag = arcAngle > 180 ? 1 : 0
+        pathParts.push(`A ${radius},${radius} 0 ${largeArcFlag},0 ${targetX},${targetY}`)
+        remainingFraction -= sectionFraction
+      }
+
+      // Section 3: Vertical line from bottom to top
+      if (remainingFraction > 0) {
+        x += 2 * radius
+        const sectionProgress = Math.min(remainingFraction / sectionFraction, 1)
+        const startY = y + waveAmplitude
+        const targetY = startY - (2 * waveAmplitude * sectionProgress)
+        pathParts.push(`L ${x},${targetY}`)
+        remainingFraction -= sectionFraction
+      }
+
+      // Section 4: Top arc
+      if (remainingFraction > 0) {
+        const sectionProgress = Math.min(remainingFraction / sectionFraction, 1)
+        const arcAngle = 180 * sectionProgress
+        const arcRadians = (arcAngle * Math.PI) / 180
+        const targetX = x + radius * (1 - Math.cos(arcRadians))
+        const targetY = y - waveAmplitude - radius * Math.sin(arcRadians)
+        const largeArcFlag = arcAngle > 180 ? 1 : 0
+        pathParts.push(`A ${radius},${radius} 0 ${largeArcFlag},1 ${targetX},${targetY}`)
+        remainingFraction -= sectionFraction
+      }
+
+      // Section 5: Vertical line from top back to center
+      if (remainingFraction > 0) {
+        x += 2 * radius
+        const sectionProgress = Math.min(remainingFraction / sectionFraction, 1)
+        const startY = y - waveAmplitude
+        const targetY = startY + (waveAmplitude * sectionProgress)
+        pathParts.push(`L ${x},${targetY}`)
+      }
+
+      return pathParts.join(' ')
     }
 
-    const drawWave = (phase: number) => {
-      const { wavelength, cycles, isDarkMode, thickness } = paramsRef.current
-      const canvasWidth = canvas.width
-      const canvasHeight = canvas.height
+    /**
+     * Generates the complete SVG path for all visible cycles
+     */
+    const generateWavePath = (phase: number) => {
+      const { wavelength, cycles } = paramsRef.current
 
-      ctx.clearRect(0, 0, canvasWidth, canvasHeight)
+      if (cycles <= 0) return ''
 
-      if (cycles <= 0) return
+      const centerY = svgHeight / 2
+      const centerX = svgWidth / 2
 
-      // Calculate the total length to draw (in parameter space)
-      const totalParameterLength = cycles * wavelength
+      // Calculate the total length to draw
+      const totalLength = cycles * wavelength
 
-      // Calculate where to center the wave horizontally on the canvas
-      const canvasCenterX = canvasWidth / 2
+      // Calculate the starting X position (accounting for phase shift)
+      // Center the wave horizontally
+      const startX = centerX - totalLength / 2 - (phase % wavelength)
 
-      // Calculate adaptive sample interval to ensure smooth curves
-      const adaptiveSampleInterval = wavelength / SAMPLES_PER_WAVELENGTH
+      const pathParts: string[] = []
 
-      // Draw the wave by sampling parameter t
-      ctx.beginPath()
-      ctx.strokeStyle = isDarkMode ? '#ffffff' : '#000000'
-      ctx.lineWidth = thickness
-      ctx.lineCap = 'round'
+      // Split cycles into integer and fractional parts
+      const fullCycles = Math.floor(cycles)
+      const partialCycle = cycles - fullCycles
 
-      let isFirstPoint = true
-
-      // Sample points from phase to phase + totalParameterLength
-      // We render beyond the visible canvas bounds to ensure smooth appearance at edges
-      for (let parameterT = phase; parameterT <= phase + totalParameterLength; parameterT += adaptiveSampleInterval) {
-        // Get parametric positions (uses modulo internally for repeating pattern)
-        const waveXInCycle = getWaveX(parameterT)
-        const waveY = getWaveY(parameterT)
-
-        // Calculate absolute X position across multiple cycles
-        const cycleNumber = Math.floor(parameterT / wavelength)
-        const absoluteWaveX = cycleNumber * wavelength + waveXInCycle
-
-        // Center the wave: shift so the middle of displayed portion is at canvas center
-        const canvasX = canvasCenterX + absoluteWaveX - phase - totalParameterLength / 2
-        const canvasY = waveY
-
-        // Draw all points - canvas will naturally clip anything outside bounds
-        if (isFirstPoint) {
-          ctx.moveTo(canvasX, canvasY)
-          isFirstPoint = false
-        } else {
-          ctx.lineTo(canvasX, canvasY)
-        }
+      // Generate full cycles
+      for (let i = 0; i < fullCycles; i++) {
+        const cycleStartX = startX + (i * wavelength)
+        const { path } = generateWavelengthPath(cycleStartX, centerY, i === 0)
+        pathParts.push(path)
       }
 
-      ctx.stroke()
+      // Generate partial cycle if there is one
+      if (partialCycle > 0) {
+        const cycleStartX = startX + (fullCycles * wavelength)
+        const partialPath = generatePartialWavelengthPath(cycleStartX, centerY, partialCycle, fullCycles === 0)
+        pathParts.push(partialPath)
+      }
+
+      return pathParts.join(' ')
     }
 
     const animate = (timestamp: number) => {
@@ -238,7 +239,9 @@ const Wave = ({ amplitude, wavelength, speed, cycles, isDarkMode, thickness }: W
       // Convert normalized phase to actual phase by multiplying with current wavelength
       const actualPhase = normalizedPhaseRef.current * wavelength
 
-      drawWave(actualPhase)
+      const newPathData = generateWavePath(actualPhase)
+      setPathData(newPathData)
+
       animationFrameRef.current = requestAnimationFrame(animate)
     }
 
@@ -255,8 +258,21 @@ const Wave = ({ amplitude, wavelength, speed, cycles, isDarkMode, thickness }: W
   }, [])
 
   return (
-    <div className="wave">
-      <canvas ref={canvasRef} />
+    <div className="wave" ref={containerRef}>
+      <svg
+        ref={svgRef}
+        viewBox={viewBox}
+        xmlns="http://www.w3.org/2000/svg"
+        style={{ width: '100%', height: '100%' }}
+      >
+        <path
+          d={pathData}
+          stroke={isDarkMode ? '#ffffff' : '#000000'}
+          strokeWidth={thickness}
+          strokeLinecap="round"
+          fill="none"
+        />
+      </svg>
     </div>
   )
 }
